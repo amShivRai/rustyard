@@ -153,10 +153,10 @@ pub(super) fn own_files(r: &Receipt, paths: &Paths) -> (Vec<PathBuf>, Vec<PathBu
 
 pub(super) fn swap_into(src: &Path, dst: &Path) -> Result<()> {
     let prefix = aside_prefix(dst);
-    clear_left_behind(dst.parent(), &prefix);
     let aside = dst.with_file_name(format!("{prefix}{}", std::process::id()));
     let had_old = fs::symlink_metadata(dst).is_ok();
     if had_old {
+        clear_left_behind(dst.parent(), &prefix);
         fs::rename(dst, &aside).map_err(|e| {
             Error::new(format!(
                 "cannot replace {} (is it running? close it and try again): {e}",
@@ -178,6 +178,8 @@ pub(super) fn swap_into(src: &Path, dst: &Path) -> Result<()> {
     if had_old {
         // EXTERNAL: Windows cannot delete a program that is running.
         let _ = remove_path(&aside);
+    } else {
+        clear_left_behind(dst.parent(), &prefix);
     }
     Ok(())
 }

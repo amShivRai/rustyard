@@ -818,6 +818,30 @@ fn stopping_to_manage_an_app_leaves_it_to_its_package_manager() {
 }
 
 #[test]
+fn another_failed_swap_keeps_the_only_copy_from_an_interrupted_update() {
+    let dir = crate::archive::tests::temp_dir("swap interrupted");
+    let dst = dir.join("app");
+    let previous = dir.join(format!(".app.old-{}", std::process::id()));
+    fs::create_dir(&previous).unwrap();
+    fs::write(previous.join("v"), "old").unwrap();
+    let unrelated = dir.join(".other.old-123");
+    fs::write(&unrelated, "other").unwrap();
+
+    assert!(swap_into(&dir.join("missing"), &dst).is_err());
+    assert_eq!(fs::read_to_string(previous.join("v")).unwrap(), "old");
+    assert!(!dst.exists());
+
+    let staged = dir.join("next");
+    fs::create_dir(&staged).unwrap();
+    fs::write(staged.join("v"), "next").unwrap();
+    swap_into(&staged, &dst).unwrap();
+    assert_eq!(fs::read_to_string(dst.join("v")).unwrap(), "next");
+    assert!(!previous.exists());
+    assert_eq!(fs::read_to_string(unrelated).unwrap(), "other");
+    fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn a_failed_swap_keeps_the_old_version() {
     let dir = crate::archive::tests::temp_dir("swap fails");
     let dst = dir.join("app");
