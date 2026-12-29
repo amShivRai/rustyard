@@ -1758,3 +1758,247 @@ fn managing_a_copy_asks_the_manager_again_right_before() {
     );
     assert!(!home.0.join("receipts/eza.toml").exists());
 }
+
+fn path_fixture(names: &[&str]) -> Home {
+    let home = Home::new("path-conflicts", "rg");
+    let bin = home.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let mut managed = Vec::new();
+    for name in names {
+        let target = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(path_stub(&home, "rg"), &target).unwrap();
+        managed.push(target);
+    }
+    path_receipt(&home, "test", &managed);
+    home
+}
+
+fn path_receipt(home: &Home, id: &str, paths: &[PathBuf]) {
+    home.write(
+        &format!("receipts/{id}.toml"),
+        &format!(
+            "id = \"{id}\"\nname = \"Test\"\nversion = \"1.0\"\nsource = \"test\"\n\
+         verification = \"unverified\"\ninstalled_at = 1\nexecutables = {}\n\
+         [method]\ntype = \"managed\"\nformat = \"zip\"\n",
+            json!(paths)
+        ),
+    );
+}
+
+fn path_stub(home: &Home, name: &str) -> PathBuf {
+    home.stubs()
+        .join(format!("{name}{}", if cfg!(windows) { ".cmd" } else { "" }))
+}
+
+fn path_report(home: &Home, dirs: &[&Path], extensions: &str) -> String {
+    let out = home
+        .command(&["path", "--conflicts"])
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env("PATHEXT", extensions)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(home.calls().is_empty());
+    stdout(&out)
+}
+
+#[test]
+fn path_conflicts_report_only_managed_commands_in_name_order() {
+    let home = path_fixture(&["rg", "bat"]);
+    let bin = home.0.join("bin");
+    let ext = home.stubs();
+    home.add_stub("bat");
+    home.add_stub("fd");
+    let fd = bin.join(format!("fd{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(path_stub(&home, "fd"), &fd).unwrap();
+    home.write(
+        "receipts/fd.toml",
+        &receipt("fd", "cargo").replace("[method]", &format!("executables = {}\n[method]", json!([fd]))),
+    );
+    let plain = home
+        .command(&["path"])
+        .env("PATH", std::env::join_paths([&ext, &bin]).unwrap())
+        .output()
+        .unwrap();
+    assert!(plain.status.success(), "{}", said(&plain));
+    assert_eq!(
+        stdout(&plain),
+        format!("Programs are installed to {}\nIt is on your PATH.\n", bin.display())
+    );
+    let report = path_report(&home, &[&ext, &ext, &bin], ".EXE;.CMD");
+    assert!(report.contains("PATH lookup only"), "{report}");
+    assert_eq!(report.matches("first on PATH").count(), 2, "{report}");
+    let bat = report.find("bat — first on PATH").unwrap();
+    let rg = report
+        .find(&format!("rg — first on PATH {}", path_stub(&home, "rg").display()))
+        .unwrap();
+    assert!(bat < rg, "{report}");
+    assert!(report.contains(&format!(
+        "Rustyard {}",
+        bin.join(format!("rg{}", std::env::consts::EXE_SUFFIX)).display()
+    )));
+    let reversed = path_report(&home, &[&bin, &bin, &ext], ".EXE;.CMD");
+    assert!(!reversed.contains("first on PATH"), "{reversed}");
+}
+
+#[test]
+fn path_conflicts_skip_absent_and_unmanaged_paths() {
+    let home = path_fixture(&["rg"]);
+    let bin = home.0.join("bin");
+    let ext = home.stubs();
+    let rg = format!("rg{}", std::env::consts::EXE_SUFFIX);
+    let outside = home.0.join(&rg);
+    std::fs::copy(bin.join(&rg), &outside).unwrap();
+    path_receipt(&home, "test", &[outside, bin.join("..").join("bin").join(&rg)]);
+    let report = path_report(&home, &[&ext, &bin], ".EXE;.CMD");
+    assert!(!report.contains("first on PATH"), "{report}");
+    std::fs::remove_file(bin.join(&rg)).unwrap();
+    path_receipt(&home, "test", &[bin.join(&rg)]);
+    let report = path_report(&home, &[&ext, &bin], ".EXE;.CMD");
+    assert!(!report.contains("first on PATH"), "{report}");
+}
+
+#[test]
+fn path_conflicts_fail_if_the_scan_is_incomplete() {
+    let home = path_fixture(&["rg"]);
+    let missing = Home::new("no-bin", "rg");
+    let out = missing
+        .command(&["path", "--conflicts"])
+        .env("PATH", missing.0.join("bin"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(
+        stderr(&out).contains("is missing") && stdout(&out).is_empty(),
+        "{}",
+        said(&out)
+    );
+    let absent = home.run(&["path", "--conflicts"]);
+    assert_eq!(absent.status.code(), Some(1), "{}", said(&absent));
+    assert!(stderr(&absent).contains("is not on PATH"), "{}", said(&absent));
+    home.write("receipts/broken.toml", GARBAGE);
+    let broken = home
+        .command(&["path", "--conflicts"])
+        .env("PATH", home.0.join("bin"))
+        .output()
+        .unwrap();
+    assert_eq!(broken.status.code(), Some(1), "{}", said(&broken));
+    assert!(stderr(&broken).contains("broken.toml"), "{}", said(&broken));
+    assert!(stdout(&broken).is_empty());
+}
+
+#[test]
+fn path_conflicts_never_repair_settings_or_edit_shell_files() {
+    let home = path_fixture(&["rg"]);
+    home.write("config.toml", GARBAGE);
+    std::fs::write(home.script_file(), "stale data").unwrap();
+    let watched = [
+        home.0.join("config.toml"),
+        home.script_file(),
+        home.0.join("receipts/test.toml"),
+        path_stub(&home, "rg"),
+    ];
+    let snapshot = || {
+        watched.each_ref().map(|p| {
+            (
+                std::fs::read(p).unwrap(),
+                std::fs::metadata(p).unwrap().modified().unwrap(),
+            )
+        })
+    };
+    let before = snapshot();
+    let bin = home.0.join("bin");
+    let report = path_report(&home, &[&home.stubs(), &bin], ".EXE;.CMD");
+    assert!(report.contains("rg — first on PATH"), "{report}");
+    let both = home
+        .command(&["path", "--add", "--conflicts"])
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert_eq!(both.status.code(), Some(2), "{}", said(&both));
+    assert!(stderr(&both).contains("--add") && stderr(&both).contains("--conflicts"));
+    assert_eq!(before, snapshot());
+    assert!(!home.0.join("config.toml.bad").exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn path_conflicts_ignore_another_link_to_the_same_file() {
+    let home = path_fixture(&["rg"]);
+    let bin = home.0.join("bin");
+    let name = format!("rg{}", std::env::consts::EXE_SUFFIX);
+    let other = home.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::hard_link(bin.join(&name), other.join(&name)).unwrap();
+    let report = path_report(&home, &[&other, &bin], ".EXE;.CMD");
+    assert!(!report.contains("first on PATH"), "{report}");
+}
+
+#[cfg(unix)]
+#[test]
+fn path_conflicts_skip_symlinks_to_the_same_target_and_non_executables() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = path_fixture(&["rg"]);
+    let bin = home.0.join("bin");
+    let first = path_stub(&home, "rg");
+    std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!path_report(&home, &[&home.stubs(), &bin], "").contains("first on PATH"));
+    std::fs::remove_file(&first).unwrap();
+    std::os::unix::fs::symlink(bin.join("rg"), &first).unwrap();
+    assert!(!path_report(&home, &[&home.stubs(), &bin], "").contains("first on PATH"));
+}
+
+#[cfg(windows)]
+#[test]
+fn path_conflicts_ignore_an_extension_missing_from_pathext() {
+    let home = path_fixture(&["rg"]);
+    let bin = home.0.join("bin");
+    let ext = home.stubs();
+    for dirs in [&[bin.as_path(), ext.as_path()][..], &[&ext, &bin], &[&bin]] {
+        let out = path_report(&home, dirs, ".CMD");
+        assert!(!out.contains("first on PATH"), "{out}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn path_conflicts_fold_command_case_and_respect_extension_order() {
+    let home = path_fixture(&["rg"]);
+    let bin = home.0.join("bin");
+    let exe = bin.join("rg.exe");
+    path_receipt(&home, "test", &[bin.join("RG.EXE"), exe.clone()]);
+    let first = path_report(&home, &[&home.stubs(), &bin], ".EXE;.CMD");
+    assert_eq!(first.matches("first on PATH").count(), 1, "{first}");
+    let directory_first = path_report(&home, &[&bin, &home.stubs()], ".CMD;.EXE");
+    assert!(!directory_first.contains("first on PATH"), "{directory_first}");
+    let cmd = bin.join("rg.cmd");
+    std::fs::copy(&exe, &cmd).unwrap();
+    let unmanaged = path_report(&home, &[&bin, &home.stubs()], ".CMD;.EXE");
+    assert!(
+        unmanaged.contains(&format!("rg — first on PATH {}", cmd.display())),
+        "{unmanaged}"
+    );
+    path_receipt(&home, "test", &[exe, cmd]);
+    let reversed = path_report(&home, &[&bin, &home.stubs()], ".cMd;.ExE");
+    assert!(!reversed.contains("first on PATH"), "{reversed}");
+}
+
+#[cfg(windows)]
+#[test]
+fn path_conflicts_report_when_one_managed_app_hides_another() {
+    let home = path_fixture(&["rg"]);
+    let bin = home.0.join("bin");
+    let exe = bin.join("rg.exe");
+    let cmd = bin.join("rg.cmd");
+    std::fs::copy(&exe, &cmd).unwrap();
+    path_receipt(&home, "other", std::slice::from_ref(&cmd));
+    for (ext, first, hidden) in [(".CMD;.EXE", &cmd, &exe), (".EXE;.CMD", &exe, &cmd)] {
+        let report = path_report(&home, &[&bin], ext);
+        assert_eq!(report.matches("first on PATH").count(), 1, "{report}");
+        assert!(
+            report.contains(&format!("first on PATH {}", first.display())),
+            "{report}"
+        );
+        assert!(report.contains(&format!("Rustyard {}", hidden.display())), "{report}");
+    }
+}

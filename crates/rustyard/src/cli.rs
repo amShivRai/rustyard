@@ -184,6 +184,9 @@ pub enum Command {
         /// Add the directory to your PATH.
         #[arg(long)]
         add: bool,
+        /// Report managed commands that another program hides on PATH.
+        #[arg(long, conflicts_with = "add")]
+        conflicts: bool,
     },
     /// Serve the Model Context Protocol on stdin and stdout, so AI agents
     /// (Claude Code, Codex, Cursor) can search and install through Rustyard.
@@ -803,6 +806,7 @@ fn ask_for_a_star(ctx: &Ctx) {
 pub fn run(cmd: Command) -> Result<()> {
     let cmd = match cmd {
         Command::SelfCmd(s) => return run_self(s),
+        Command::Path { conflicts: true, .. } => return report_path_conflicts(),
         cmd => cmd,
     };
     let mut ctx = Ctx::new()?;
@@ -1414,7 +1418,7 @@ pub fn run(cmd: Command) -> Result<()> {
             ctx.warn_pulled();
             refreshed?;
         }
-        Command::Path { add } => {
+        Command::Path { add, .. } => {
             say!("Programs are installed to {}", ctx.paths.bin.display());
             if pathenv::bin_on_path(&ctx.paths) {
                 say!("It is on your PATH.");
@@ -1424,6 +1428,24 @@ pub fn run(cmd: Command) -> Result<()> {
                 say!("It is not on your PATH. Run `rustyard path --add` to add it.");
             }
         }
+    }
+    Ok(())
+}
+
+fn report_path_conflicts() -> Result<()> {
+    let paths = Paths::detect()?;
+    let report = pathenv::path_conflicts(&paths)?;
+    say!(
+        "This report follows PATH lookup only. Shell aliases, functions and caches can change what a live shell runs."
+    );
+
+    if report.is_empty() {
+        say!("No conflicts found among managed commands available through PATH.");
+        return Ok(());
+    }
+    for finding in report {
+        say!("{} — first on PATH {}", finding.command, finding.first.display());
+        say!("     Rustyard {}", finding.managed.display());
     }
     Ok(())
 }
