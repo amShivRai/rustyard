@@ -338,6 +338,88 @@ fn a_program_without_its_executable_bit_is_found() {
 }
 
 #[test]
+fn a_named_program_wins_over_its_manual_or_completion_script() {
+    use std::io::Write;
+
+    let bash = &b"#!/usr/bin/env bash\ncomplete -F _tool tool\n"[..];
+    let script = &b"#!/bin/sh\necho tool\n"[..];
+    let cases = [
+        (
+            Os::Linux,
+            "tool.1",
+            &b".ie \\n(.g .ds Aq \\(aq\n.TH TOOL 1\n"[..],
+            "bin/tool-x86_64-unknown-linux-musl",
+            ELF,
+        ),
+        (
+            Os::Macos,
+            "tool.1",
+            &b".nh\n.TH TOOL 1\n"[..],
+            "bin/tool-aarch64-apple-darwin",
+            MACH_O,
+        ),
+        (Os::Linux, "completions/tool", bash, "usr/bin/tool", ELF),
+        (
+            Os::Linux,
+            "vendor_completions.d/tool",
+            bash,
+            "bin/tool-linux-amd64",
+            script,
+        ),
+        (
+            Os::Macos,
+            "share/zsh/site-functions/tool",
+            bash,
+            "tool-1/usr/bin/tool",
+            MACH_O,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (os, extra, data, program, body) in cases {
+        for executable in [true, false] {
+            let dir = crate::archive::tests::temp_dir("layout shell files");
+            let _cleanup = Cleanup(dir.clone());
+            let archive = dir.join("tool.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            for (file, bytes, bit) in [(extra, data, !executable), (program, body, executable)] {
+                let opts = zip::write::SimpleFileOptions::default().unix_permissions(if bit { 0o755 } else { 0o644 });
+                zip.start_file(file, opts).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+            let content = dir.join("content");
+            let files = archive::extract(&archive, Format::Zip, &content).unwrap();
+            let paths = Paths::under(dir.join("home"));
+            let r = place(&app(&["tool"]), &host(os), &paths, &content, &files, receipt()).unwrap();
+            assert_eq!(fs::read(paths.apps.join("tool").join(extra)).unwrap(), data);
+            if fs::read(&r.executables[0]).unwrap() != body {
+                wrong.push((extra, program, executable));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn a_support_file_name_alone_does_not_disqualify_a_program() {
+    let script = &b"#!/bin/sh\necho tool\n"[..];
+    for (file, data) in [("tool.1", ELF), ("tool.1", script), ("tool-completion/tool", script)] {
+        let dir = crate::archive::tests::temp_dir("layout versioned");
+        let _cleanup = Cleanup(dir.clone());
+        let entries = unpack(&dir, &[(file, true, data), ("usr/bin/tool-linux-amd64", true, ELF)]);
+        let chosen = place::find_executables(&app(&["tool"]), &entries, &dir, Os::Linux);
+        assert_eq!(chosen[0].path, Path::new(file));
+    }
+    for (path, data) in [("tool-v3.1", &b"echo tool\n"[..]), ("autocomplete/tool", script)] {
+        assert_eq!(on_path(&["tool"], Os::Linux, &[(path, true, data)]).unwrap(), ["tool"]);
+    }
+    assert_eq!(
+        on_path(&["tool"], Os::Windows, &[("completions/tool.exe", false, b"MZ")]).unwrap(),
+        ["tool.exe"]
+    );
+}
+
+#[test]
 fn executable_documents_and_macos_leftovers_are_not_programs() {
     let files = [
         ("._tool", true, &b"\x00\x05\x16\x07"[..]),

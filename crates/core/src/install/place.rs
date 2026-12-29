@@ -306,18 +306,62 @@ pub(super) struct Program {
     pub(super) name: String,
 }
 
+fn looks_like_support_file(path: &Path, name: &str, content: &Path) -> bool {
+    let manual = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        && path
+            .extension()
+            .is_some_and(|s| matches!(s.as_encoded_bytes(), [b'1'..=b'9']));
+    let completion = path
+        .ancestors()
+        .skip(1)
+        .filter_map(|d| d.file_name()?.to_str())
+        .any(|d| {
+            let d = d.to_ascii_lowercase().replace('_', "-");
+            let d = d.strip_suffix(".d").unwrap_or(&d);
+            let kind = match d.split_once('-') {
+                Some(("bash" | "zsh" | "fish" | "shell" | "vendor", kind)) => kind,
+                _ => d,
+            };
+            matches!(kind, "completion" | "completions" | "complete" | "autocomplete")
+                || matches!(d, "site-functions" | "vendor-functions")
+        });
+    if !manual && !completion {
+        return false;
+    }
+    match content_of(&content.join(path)) {
+        Content::Native => false,
+        Content::Script => completion,
+        Content::Other => true,
+    }
+}
+
 pub(super) fn find_executables(app: &App, files: &[Extracted], content: &Path, os: Os) -> Vec<Program> {
     let mut cands: Vec<&Extracted> = files.iter().filter(|e| depth(&e.path) <= 4).collect();
     cands.sort_by_key(|e| (depth(&e.path), e.path.clone()));
     let mut out: Vec<Program> = Vec::new();
     if !app.manifest.binaries.is_empty() {
         for name in &app.manifest.binaries {
-            let best = cands
+            let candidates = cands
                 .iter()
                 .filter(|e| !out.iter().any(|p| p.path == e.path))
                 .filter_map(|e| Some((likeness(&program_stem(&e.path), name)?, e)))
-                .filter(|(l, e)| os != Os::Windows && *l == Likeness::Exact || named_like_a_program(&e.path, os))
-                .min_by_key(|(l, _)| *l);
+                .filter(|(l, e)| os != Os::Windows && *l == Likeness::Exact || named_like_a_program(&e.path, os));
+            let mut best = candidates.clone().min_by_key(|(l, _)| *l);
+            if os != Os::Windows
+                && let Some((_, file)) = best
+                && looks_like_support_file(&file.path, name, content)
+            {
+                best = candidates
+                    .filter(|(_, e)| {
+                        !looks_like_support_file(&e.path, name, content)
+                            && content_of(&content.join(&e.path)) != Content::Other
+                    })
+                    .min_by_key(|(l, _)| *l)
+                    .or(best);
+            }
             if let Some((_, e)) = best {
                 out.push(Program {
                     path: e.path.clone(),
