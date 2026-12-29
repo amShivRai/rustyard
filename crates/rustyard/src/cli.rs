@@ -177,6 +177,8 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Check saved replacements and shell files without changing or running them.")]
+    CheckReplacements,
     /// Find software on this computer that has a Rust alternative.
     Oxidize,
     /// Download the latest registry.
@@ -807,6 +809,21 @@ fn ask_for_a_star(ctx: &Ctx) {
 
 pub fn run(cmd: Command) -> Result<()> {
     let cmd = match cmd {
+        Command::CheckReplacements => {
+            let (rows, profiles) = replace::check(&Paths::detect()?)?;
+            if rows.is_empty() {
+                say!("No saved command replacements.");
+            } else {
+                for row in rows {
+                    say!("{row}");
+                }
+                say!("The saved choices match the generated files. No shell or app was run.");
+            }
+            if profiles == 0 {
+                say!("No shell profiles checked.");
+            }
+            return Ok(());
+        }
         Command::SelfCmd(s) => return run_self(s),
         Command::Path { conflicts: true, .. } => return report_path_conflicts(),
         cmd => cmd,
@@ -819,7 +836,7 @@ pub fn run(cmd: Command) -> Result<()> {
         let _ = replace::sync(&ctx.paths);
     }
     match cmd {
-        Command::Gui | Command::SelfCmd(_) => unreachable!(),
+        Command::Gui | Command::SelfCmd(_) | Command::CheckReplacements => unreachable!(),
         Command::Mcp => return crate::mcp::serve(ctx),
         Command::Search {
             query,

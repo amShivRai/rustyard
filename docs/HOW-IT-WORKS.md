@@ -169,6 +169,8 @@ The old program is never removed, and programs that use it keep getting it. Unin
 
 It works in PowerShell, Bash, Zsh and Fish, in newly opened terminals, but not in Command Prompt. A PowerShell script you run from an open window shares that window's names. The new app may take different options than the old one.
 
+Run `rustyard check-replacements` to compare saved choices with the command targets, generated scripts and load lines in the detected profiles. It reports the first problem, such as a missing target, stale load line or unreadable receipt, and exits with a nonzero status. If there are no profiles to check or you set `RUSTYARD_HOME`, the command says it skipped that part. The check runs no commands and makes no repairs. It cannot tell whether a later alias or execution policy overrides a choice in your current shell.
+
 ## Oxidize
 
 Finds programs you already have that a Rust application can replace. It looks for commands on PATH and for names in the Start menu, `/Applications` or the Linux app menu. The scan runs on your computer and sends nothing.

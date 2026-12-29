@@ -1326,6 +1326,84 @@ fn a_leftover_script_stays_while_a_receipt_does_not_read() {
     assert!(!home.script_file().exists());
 }
 
+#[test]
+fn check_replacements_checks_retired_names_and_duplicate_owners() {
+    let home = Home::new("check-retired", "cargo");
+    home.add_stub("eza");
+    let program = home.stubs().join(if cfg!(windows) { "eza.cmd" } else { "eza" });
+    let saved = receipt("eza", "cargo")
+        + &format!(
+            "\n[[replaces]]\ncommand = \"ls\"\nmode = \"retire\"\nprogram = {:?}\n",
+            path(&program)
+        );
+    home.write("receipts/eza.toml", &saved);
+    assert!(home.run(&["list"]).status.success());
+    let check = || home.run(&["check-replacements"]);
+    let out = check();
+    assert!(
+        out.status.success() && stdout(&out).contains("ls retired by eza"),
+        "{}",
+        said(&out)
+    );
+    assert!(stdout(&out).contains("No shell profiles checked"));
+    let owner = home.read("receipts/eza.toml").replace("id = \"eza\"", "id = \"other\"");
+    let owner = if cfg!(windows) {
+        owner.replace("\"ls\"", "\"LS\"")
+    } else {
+        owner
+    };
+    home.write("receipts/other.toml", &owner);
+    let out = check();
+    assert!(
+        !out.status.success() && stderr(&out).contains("more than one"),
+        "{}",
+        said(&out)
+    );
+    home.remove("receipts/other.toml");
+    std::fs::remove_file(program).unwrap();
+    let out = check();
+    assert!(!out.status.success() && stderr(&out).contains("could not be found"));
+    assert!(home.calls().is_empty());
+}
+
+#[test]
+fn check_replacements_reports_a_missing_program_and_a_stale_script_without_repairing_either() {
+    let home = Home::new("check-replacements", "cargo");
+    let check = || home.run(&["check-replacements"]);
+    assert!(check().status.success());
+
+    home.takeover_by("eza", "cargo", "redirect", "eza");
+    let saved = home.read("receipts/eza.toml");
+    let out = check();
+    assert!(!out.status.success() && stderr(&out).contains("ls"), "{}", said(&out));
+
+    home.add_stub("eza");
+    let out = check();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(stdout(&out).contains("ls") && stdout(&out).contains("eza"));
+
+    std::fs::write(home.script_file(), "stale").unwrap();
+    home.write("config.toml", GARBAGE);
+    let out = check();
+    assert!(
+        !out.status.success() && stderr(&out).contains("replace."),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(home.script(), "stale");
+    assert_eq!(home.read("receipts/eza.toml"), saved);
+    assert!(!home.0.join("config.toml.bad").exists());
+    assert!(home.calls().is_empty());
+
+    home.write("receipts/broken.toml", GARBAGE);
+    let out = check();
+    assert!(
+        !out.status.success() && stderr(&out).contains("broken.toml"),
+        "{}",
+        said(&out)
+    );
+}
+
 fn registry_with_a_cargo_package() -> String {
     json!({
         "schema": 1,

@@ -421,6 +421,99 @@ pub fn sync(paths: &Paths) -> Result<Option<String>> {
     sync_with(paths, here)
 }
 
+pub fn check(paths: &Paths) -> Result<(Vec<String>, usize)> {
+    let (all, bad) = receipts::scan(paths);
+    if let Some(file) = bad.first() {
+        bail!("cannot check replacements while {} is unreadable", file.display());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut rows = Vec::new();
+    let mut saved = Vec::new();
+    for r in all {
+        for t in r.replaces {
+            if !crate::manifest::is_valid_binary(&t.command) {
+                bail!("invalid command in the receipt for {}", r.id);
+            }
+            let key = if cfg!(windows) {
+                t.command.to_ascii_lowercase()
+            } else {
+                t.command.clone()
+            };
+            if !names.insert(key) {
+                bail!("more than one replacement for {}", t.command);
+            }
+            let program = Path::new(&t.program);
+            let found = if program.is_absolute() {
+                crate::pkgmgr::is_executable(program)
+            } else {
+                crate::manifest::is_valid_binary(&t.program) && which(&t.program).is_some()
+            };
+            if !found {
+                bail!("the program for {} could not be found ({})", t.command, r.id);
+            }
+            let action = match t.mode {
+                Mode::Redirect => "redirected to",
+                Mode::Retire => "retired by",
+            };
+            rows.push(format!("{} {action} {}", t.command, r.id));
+            saved.push(t);
+        }
+    }
+    let profiles = if paths.isolated {
+        Vec::new()
+    } else {
+        profiles_here().into_iter().map(|(p, _)| p).collect()
+    };
+    check_files(paths, &saved, &profiles)?;
+    Ok((rows, profiles.len()))
+}
+
+fn check_files(paths: &Paths, saved: &[Takeover], profiles: &[Profile]) -> Result<()> {
+    for family in [Family::Sh, Family::Fish, Family::PowerShell] {
+        let file = generated(paths, family);
+        let active = is_native(family) || profiles.iter().any(|p| p.family == family);
+        if saved.is_empty() || !active {
+            if file.try_exists().map_err(io_at("read", &file))? {
+                bail!("{} is no longer needed", file.display());
+            }
+        } else {
+            match fs::read(&file) {
+                Ok(bytes) if bytes == script(family, saved).as_bytes() => {}
+                Ok(_) => bail!("{} differs from the saved choices", file.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{} is missing", file.display()),
+                Err(e) => return Err(io_at("read", &file)(e)),
+            }
+        }
+    }
+    for profile in profiles {
+        if saved.is_empty() {
+            if has_line(profile).map_err(io_at("read", &profile.file))? {
+                bail!("{} still loads Rustyard", profile.file.display());
+            }
+        } else {
+            let text = match fs::read_to_string(&profile.file) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(io_at("read", &profile.file)(e)),
+            };
+            let expected = load_line(profile.family, &generated(paths, profile.family));
+            let mut lines = text.lines().filter(|l| l.contains(MARKER));
+            let Some(line) = lines.next() else {
+                let note = if profile.family == Family::PowerShell {
+                    " PowerShell's execution policy may prevent Rustyard from adding it."
+                } else {
+                    ""
+                };
+                bail!("{} is missing the Rustyard load line.{note}", profile.file.display());
+            };
+            if line != expected || lines.next().is_some() {
+                bail!("{} has a stale or duplicate Rustyard load line", profile.file.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn writing() -> MutexGuard<'static, ()> {
     static WRITING: Mutex<()> = Mutex::new(());
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
@@ -1204,6 +1297,46 @@ mod tests {
         edit_profile(&file, None).unwrap();
         assert!(!file.exists());
         edit_profile(&file, None).unwrap();
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn checking_a_profile_requires_the_current_load_line_and_never_writes_it() {
+        let dir = crate::archive::tests::temp_dir("check-profile");
+        let paths = Paths::under(dir.join("data"));
+        let profiles = [Profile {
+            family: Family::PowerShell,
+            file: dir.join("profile.ps1"),
+        }];
+        let file = &profiles[0].file;
+        let saved = [takeover("ls", Mode::Retire)];
+        write(&paths, &saved, &profiles).unwrap();
+        check_files(&paths, &saved, &profiles).unwrap();
+
+        let current = fs::read_to_string(file).unwrap();
+        let old = format!(". /old/replace.ps1 {MARKER}\n");
+        for stale in [old.clone(), format!("{current}{old}"), format!("{old}{current}")] {
+            fs::write(file, &stale).unwrap();
+            let err = check_files(&paths, &saved, &profiles).unwrap_err();
+            assert!(err.to_string().contains("profile.ps1"), "{err}");
+            assert_eq!(fs::read_to_string(file).unwrap(), stale);
+        }
+        fs::remove_file(file).unwrap();
+        let err = check_files(&paths, &saved, &profiles).unwrap_err();
+        assert!(err.to_string().contains("policy"), "{err}");
+        assert!(!file.exists());
+
+        let script = generated(&paths, Family::PowerShell);
+        let err = check_files(&paths, &[], &profiles).unwrap_err();
+        assert!(err.to_string().contains("no longer needed") && script.is_file());
+        fs::remove_file(&script).unwrap();
+        let err = check_files(&paths, &saved, &profiles).unwrap_err();
+        assert!(err.to_string().contains("replace.ps1") && !script.exists());
+        write(&paths, &[], &profiles).unwrap();
+        fs::write(file, &current).unwrap();
+        let err = check_files(&paths, &[], &profiles).unwrap_err();
+        assert!(err.to_string().contains("still loads Rustyard"));
+        assert_eq!(fs::read_to_string(file).unwrap(), current);
         fs::remove_dir_all(dir).ok();
     }
 
