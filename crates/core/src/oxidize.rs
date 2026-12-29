@@ -176,21 +176,31 @@ fn installed_apps() -> HashMap<String, PathBuf> {
     } else if cfg!(target_os = "macos") {
         (vec!["/Applications".into(), home.join("Applications")], "app")
     } else {
-        let dirs = vec![
-            "/usr/share/applications".into(),
-            "/usr/local/share/applications".into(),
-            home.join(".local/share/applications"),
-            "/var/lib/flatpak/exports/share/applications".into(),
-            home.join(".local/share/flatpak/exports/share/applications"),
-            "/var/lib/snapd/desktop/applications".into(),
-        ];
-        (dirs, "desktop")
+        let data_dirs = std::env::var_os("XDG_DATA_DIRS").unwrap_or_default();
+        (desktop_dirs(dirs::data_dir(), &data_dirs), "desktop")
     };
     let mut found = HashMap::new();
     for d in dirs {
         collect(&d, ext, 3, &mut found);
     }
     found
+}
+
+fn desktop_dirs(data_home: Option<PathBuf>, data_dirs: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let data_home = data_home.filter(|d| d.is_absolute());
+    let mut roots: Vec<_> = std::env::split_paths(data_dirs).filter(|d| d.is_absolute()).collect();
+    if roots.is_empty() {
+        roots = vec!["/usr/local/share".into(), "/usr/share".into()];
+    }
+    let mut dirs: Vec<_> = data_home.iter().chain(&roots).map(|d| d.join("applications")).collect();
+    if let Some(home) = data_home {
+        dirs.push(home.join("flatpak/exports/share/applications"));
+    }
+    dirs.push("/var/lib/flatpak/exports/share/applications".into());
+    dirs.push("/var/lib/snapd/desktop/applications".into());
+    let mut seen = HashSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs
 }
 
 fn collect(dir: &Path, ext: &str, depth: u8, found: &mut HashMap<String, PathBuf>) {
@@ -405,6 +415,54 @@ mod tests {
         std::fs::write(dir.join("python3.13.exe"), "").unwrap();
         assert_eq!(find("python"), Some(dir.join("python.exe")));
         assert_eq!(find("python3"), Some(dir.join("python3.exe")));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn app_menus_follow_the_desktop_data_path() {
+        let root = crate::archive::tests::temp_dir("desktop data");
+        let home = root.join("my data");
+        let profile = root.join(".nix-profile/share");
+        let search = std::env::join_paths([Path::new("relative"), &profile, &home, &profile]).unwrap();
+        let dirs = desktop_dirs(Some(home.clone()), &search);
+        let own = home.join("applications");
+        let shared = profile.join("applications");
+        let exports = home.join("flatpak/exports/share");
+        let flatpak = PathBuf::from("/var/lib/flatpak/exports/share/applications");
+        let snap = PathBuf::from("/var/lib/snapd/desktop/applications");
+        assert_eq!(
+            dirs,
+            [
+                own.clone(),
+                shared.clone(),
+                exports.join("applications"),
+                flatpak.clone(),
+                snap.clone()
+            ]
+        );
+        let listed = std::env::join_paths([profile, exports.join("")]).unwrap();
+        assert_eq!(desktop_dirs(Some(home), &listed), dirs);
+
+        for dir in [&own, &shared] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("Code.desktop"), "[Desktop Entry]\nName=Code\n").unwrap();
+        }
+        std::fs::write(shared.join("Zed.desktop"), "[Desktop Entry]\nName=Zed\n").unwrap();
+        let mut found = HashMap::new();
+        for dir in dirs.iter().filter(|d| d.starts_with(&root)) {
+            collect(dir, "desktop", 3, &mut found);
+        }
+        assert_eq!(found["code"], own.join("Code.desktop"));
+        assert_eq!(found["zed"], shared.join("Zed.desktop"));
+        let defaults = [
+            PathBuf::from("/usr/local/share/applications"),
+            PathBuf::from("/usr/share/applications"),
+            flatpak,
+            snap,
+        ];
+        assert_eq!(desktop_dirs(None, std::ffi::OsStr::new("")), defaults);
+        let relative = std::ffi::OsStr::new("relative");
+        assert_eq!(desktop_dirs(Some(relative.into()), relative), defaults);
         std::fs::remove_dir_all(root).ok();
     }
 
