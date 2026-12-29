@@ -328,6 +328,16 @@ impl Config {
         }
     }
 
+    pub fn read_only(paths: &Paths) -> Result<Config> {
+        let file = &paths.config_file;
+        match std::fs::read_to_string(file) {
+            Ok(text) => toml::from_str(&text)
+                .map_err(|_| crate::Error::new(format!("could not read the settings in {}", file.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(crate::io_at("read", file)(e)),
+        }
+    }
+
     fn unsaved(why: Why) -> Config {
         Config {
             unsaved: Unsaved(Some(why)),
