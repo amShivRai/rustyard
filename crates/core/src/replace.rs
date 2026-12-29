@@ -186,13 +186,38 @@ pub fn restore(paths: &Paths, id: &str) -> Result<String> {
         bail!("{} has not replaced anything", r.name);
     }
     let names = quoted(r.replaces.iter().map(|t| t.command.as_str()));
-    r.replaces.clear();
+    let before = std::mem::take(&mut r.replaces);
     receipts::save(paths, &r)?;
-    sync(paths)?;
+    if let Err(e) = sync(paths) {
+        return Err(recover_restore(paths, r, before, e));
+    }
     Ok(format!(
         "In new terminals, {names} opens the original again. {} is still installed.",
         r.name
     ))
+}
+
+fn recover_restore(paths: &Paths, mut r: Receipt, mut before: Vec<Takeover>, error: Error) -> Error {
+    let (all, bad) = receipts::scan(paths);
+    if let Some(file) = bad.first() {
+        return Error::new(format!(
+            "{error}. Could not put the old names back because {} could not be read",
+            file.display()
+        ));
+    }
+    if !all.contains(&r) {
+        return error;
+    }
+    before.retain(|old| !all.iter().flat_map(|r| &r.replaces).any(|t| t.command == old.command));
+    if before.is_empty() {
+        return error;
+    }
+    r.replaces = before;
+    if let Err(e) = receipts::save(paths, &r) {
+        return Error::new(format!("{error}. Could not put the old names back: {e}"));
+    }
+    let _ = sync(paths);
+    error
 }
 
 fn quoted<'a>(names: impl Iterator<Item = &'a str>) -> String {
