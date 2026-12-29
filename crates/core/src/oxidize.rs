@@ -75,8 +75,21 @@ fn installed_with<'a>(
         .filter(|a| a.manifest.kind == Kind::Application)
         .collect();
     let mut found = Installed::default();
+    let mut listed_with_binstall = false;
     for &m in Manager::preference(host.platform.os) {
-        let pkgs: Vec<&str> = left.iter().filter_map(|a| a.manifest.package(m)).collect();
+        let pkgs: Vec<&str> = left
+            .iter()
+            .filter_map(|a| {
+                let package = a.manifest.package(m)?;
+                if listed_with_binstall
+                    && m == Manager::Cargo
+                    && a.manifest.package(Manager::CargoBinstall) == Some(package)
+                {
+                    return None;
+                }
+                Some(package)
+            })
+            .collect();
         if pkgs.is_empty() || !host.managers().contains(&m) {
             continue;
         }
@@ -84,6 +97,7 @@ fn installed_with<'a>(
             found.unanswered.push(m);
             continue;
         };
+        listed_with_binstall |= m == Manager::CargoBinstall;
         left.retain(|a| {
             let package = a.manifest.package(m).filter(|p| have.contains(p));
             found.present.extend(package.map(|p| Present {
@@ -317,6 +331,37 @@ mod tests {
         assert_eq!(found.unanswered, [Manager::Winget]);
         assert_eq!(found.present.len(), 1);
         assert_eq!(found.present[0].manager, Manager::Cargo);
+    }
+
+    #[test]
+    fn cargo_does_not_repeat_the_same_install_list() {
+        use Manager::{Cargo, CargoBinstall};
+
+        let index = Index::parse(bundled().as_bytes()).unwrap();
+        let mut app = index.app("ripgrep").unwrap().clone();
+        app.manifest.packages = [("cargo".into(), "ripgrep".into())].into();
+        let host = Host::with_managers(crate::platform::Platform::TARGETS[0], vec![CargoBinstall, Cargo]);
+
+        let asked = std::cell::RefCell::new(Vec::new());
+        let missing = installed_with([&app], &host, |m, _| {
+            asked.borrow_mut().push(m);
+            Ok(Vec::new())
+        });
+        assert!(missing.present.is_empty());
+        assert_eq!(*asked.borrow(), [CargoBinstall]);
+
+        let retry = installed_with([&app], &host, |m, pkgs| match m {
+            CargoBinstall => Err(TimedOut),
+            _ => Ok(pkgs.to_vec()),
+        });
+        assert_eq!(retry.unanswered, [CargoBinstall]);
+        assert_eq!(retry.present[0].manager, Cargo);
+
+        app.manifest.packages.insert("cargo-binstall".into(), "another".into());
+        let distinct = installed_with([&app], &host, |_, pkgs| {
+            Ok(pkgs.iter().copied().filter(|p| *p == "ripgrep").collect())
+        });
+        assert_eq!(distinct.present[0].manager, Cargo);
     }
 
     #[test]
