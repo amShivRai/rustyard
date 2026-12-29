@@ -223,7 +223,7 @@ fn settings_that_do_not_open_are_a_warning_on_stderr() {
 fn assert_stubbed_update(home: &Home, out: &Output) {
     assert_eq!(
         home.calls(),
-        ["install --locked eza", "install --list"],
+        ["install --list", "install --locked eza", "install --list"],
         "{}",
         said(out)
     );
@@ -345,6 +345,85 @@ fn an_update_with_good_receipts_moves_the_old_names_without_a_warning() {
     home.assert_script_moved();
 }
 
+fn home_with_a_cargo_package(manager: &str) -> Home {
+    let home = Home::new("cargo-source", manager);
+    home.write("config.toml", &format!("{OFFLINE}install_with = \"{manager}\"\n"));
+    std::fs::create_dir_all(home.0.join("cache")).unwrap();
+    home.write(
+        "cache/index.json",
+        &registry_with_a_cargo_package().replace("eza-crate", "eza"),
+    );
+    home
+}
+
+#[test]
+fn cargo_does_not_adopt_or_update_builds_from_another_source() {
+    for manager in ["cargo", "cargo-binstall"] {
+        for source in ["/tmp/local eza", "https://example.org/eza#abc"] {
+            let home = home_with_a_cargo_package(manager);
+            home.add_stub("cargo");
+            let file = if cfg!(windows) {
+                "stubs/cargo.cmd"
+            } else {
+                "stubs/cargo"
+            };
+            home.write(file, &STUB.replace("eza v99.0.0:", &format!("eza v0.1.0 ({source}):")));
+
+            let out = home.run(&["install", "eza", "--yes", "--adopt"]);
+            assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+            assert!(stderr(&out).contains("another source"), "{}", said(&out));
+            assert_eq!(home.calls(), ["install --list"]);
+            assert!(!home.0.join("receipts/eza.toml").exists());
+
+            let saved = receipt("eza", manager);
+            home.write("receipts/eza.toml", &saved);
+            let out = home.run(&["update", "eza", "--yes"]);
+            assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+            assert!(stderr(&out).contains("another source"), "{}", said(&out));
+            assert_eq!(home.calls(), ["install --list", "install --list"]);
+            assert_eq!(home.read("receipts/eza.toml"), saved);
+        }
+    }
+}
+
+#[test]
+fn a_cargo_update_stops_when_the_list_cannot_be_read() {
+    for manager in ["cargo", "cargo-binstall"] {
+        let home = home_with_a_cargo_package(manager);
+        home.add_stub("cargo");
+        let saved = receipt("eza", manager);
+        home.write("receipts/eza.toml", &saved);
+        home.extend_stub(if cfg!(windows) {
+            "if \"%~2\"==\"--list\" exit /b 1\r\n"
+        } else {
+            "if [ \"$2\" = --list ]; then exit 1; fi\n"
+        });
+
+        let out = home.run(&["update", "eza", "--yes"]);
+        assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+        assert!(stderr(&out).contains("could not list"), "{}", said(&out));
+        assert_eq!(home.calls(), ["install --list"]);
+        assert_eq!(home.read("receipts/eza.toml"), saved);
+    }
+}
+
+#[test]
+fn cargo_binstall_still_installs_and_updates_without_cargo() {
+    for verb in ["install", "update"] {
+        let home = home_with_a_cargo_package("cargo-binstall");
+        if verb == "update" {
+            home.write("receipts/eza.toml", &receipt("eza", "cargo-binstall"));
+        }
+
+        let out = home.run(&[verb, "eza", "--yes"]);
+        assert!(out.status.success(), "{}", said(&out));
+        assert_eq!(home.calls(), ["--no-confirm --disable-strategies compile eza"]);
+        let saved = home.read("receipts/eza.toml");
+        assert!(saved.contains("manager = \"cargo-binstall\""), "{saved}");
+        assert!(saved.contains("installed_by = \"rustyard\""), "{saved}");
+    }
+}
+
 #[test]
 fn pausing_scheduled_updates_leaves_manual_updates_available() {
     let home = Home::new("pause-auto", "cargo");
@@ -447,7 +526,11 @@ fn updates_are_described_first_and_then_run_in_order() {
 
     let case = said(&out);
     assert_eq!(out.status.code(), Some(1), "{case}");
-    assert_eq!(home.calls(), ["install --locked eza", "install --list"], "{case}");
+    assert_eq!(
+        home.calls(),
+        ["install --list", "install --locked eza", "install --list"],
+        "{case}"
+    );
     let lines = stdout(&out);
     let titles: Vec<&str> = lines
         .lines()
@@ -465,7 +548,7 @@ fn an_update_that_fails_still_tries_every_app_and_ends_with_1() {
     for (args, calls, failed) in [
         (
             &["update", "--all", "--yes"][..],
-            &["install --locked eza", "install --list"][..],
+            &["install --list", "install --locked eza", "install --list"][..],
             2,
         ),
         (&["update", "--all"], &[], 3),
@@ -578,7 +661,9 @@ fn a_closed_output_does_not_stop_an_update_of_everything() {
         assert_eq!(
             home.calls(),
             [
+                "install --list",
                 "install --locked eza",
+                "install --list",
                 "install --list",
                 "install --locked ripgrep",
                 "install --list"
@@ -784,7 +869,10 @@ fn with_package_managers_off_a_managed_copy_still_updates() {
     let out = home.run(&["update", "eza", "--yes"]);
 
     assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(home.calls(), ["install --locked eza", "install --list"]);
+    assert_eq!(
+        home.calls(),
+        ["install --list", "install --locked eza", "install --list"]
+    );
     assert!(home.read("receipts/eza.toml").contains("installed_by = \"user\""));
 }
 

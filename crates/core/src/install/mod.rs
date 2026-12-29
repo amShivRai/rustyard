@@ -24,7 +24,8 @@ use place::*;
 pub(crate) use place::{make_executable, rename_patiently};
 pub(crate) use plan::download_action;
 pub use plan::{
-    Action, Asks, Check, Host, PackageJob, Plan, adopt, no_answer, plan, plan_asking, plan_for, plan_for_asking,
+    Action, Asks, Check, CheckCopy, Host, PackageJob, Plan, adopt, copy_error, no_answer, plan, plan_asking, plan_for,
+    plan_for_asking, plan_for_checking,
 };
 #[cfg(test)]
 use plan::{adopt_if_present, adopting, plan_with};
@@ -37,7 +38,7 @@ use crate::console;
 use crate::manifest::{Kind, Source, is_valid_id, url_file_name};
 use crate::oxidize::Present;
 use crate::paths::Paths;
-use crate::pkgmgr::{CommandLine, Manager, Task, TimedOut, which};
+use crate::pkgmgr::{CommandLine, CopyError, Manager, Task, TimedOut, which};
 use crate::platform::{Os, Platform};
 use crate::policy::Block;
 use crate::receipts::{self, InstalledBy, Method, Receipt, Verification};
@@ -364,12 +365,12 @@ pub fn complete(
         Action::Package { manager, package, job } => {
             if let Some(task) = job.task() {
                 let cmd = manager.command(task, package)?;
-                check_copy(*job, &plan.name, *manager, || manager.has_installed(package))?;
+                check_copy(*job, &plan.name, *manager, || manager.matching_copy(package))?;
                 progress(Progress::Run(cmd.display()));
                 let console = console.fit_for(*manager, host.platform.os);
                 run_manager(&cmd, console, paths, progress)?;
             } else {
-                check_copy(*job, &plan.name, *manager, || manager.has_installed(package))?;
+                check_copy(*job, &plan.name, *manager, || manager.matching_copy(package))?;
             }
             // EXTERNAL: a package manager can be behind the project's latest release.
             let version = manager.installed_version(package).unwrap_or(base.version.clone());
@@ -628,12 +629,12 @@ fn check_copy(
     job: PackageJob,
     name: &str,
     manager: Manager,
-    have: impl FnOnce() -> std::result::Result<bool, TimedOut>,
+    have: impl FnOnce() -> std::result::Result<bool, CopyError>,
 ) -> Result<()> {
-    let has = match job {
-        PackageJob::Update => return Ok(()),
-        PackageJob::Install | PackageJob::Adopt => have().map_err(|TimedOut| Error::new(no_answer(manager, name)))?,
-    };
+    if job == PackageJob::Update && !matches!(manager, Manager::Cargo | Manager::CargoBinstall) {
+        return Ok(());
+    }
+    let has = plan::checked_copy(manager, name, job, have())?;
     match (job, has) {
         (PackageJob::Install, true) => bail!(
             "{name} is already installed with {0}, but not by Rustyard. Install it again in Rustyard to let Rustyard manage it.",

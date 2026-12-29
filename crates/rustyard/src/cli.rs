@@ -654,9 +654,9 @@ fn install_one(ctx: &Ctx, id: &str, yes: bool, adopt: bool, verb: &str, then: &s
             m.label(),
             app.manifest.name
         );
-        m.has_installed(pkg)
+        m.matching_copy(pkg)
     };
-    let mut plan = install::plan_for_asking(
+    let mut plan = install::plan_for_checking(
         app,
         &ctx.host,
         &ctx.config,
