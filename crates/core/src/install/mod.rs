@@ -33,7 +33,7 @@ use crate::archive::{self, Extracted};
 use crate::assets::{self, Asset, Filter, Format, Resolution};
 use crate::config::Config;
 use crate::console;
-use crate::manifest::{Kind, Source, url_file_name};
+use crate::manifest::{Kind, Source, is_valid_id, url_file_name};
 use crate::oxidize::Present;
 use crate::paths::Paths;
 use crate::pkgmgr::{CommandLine, Manager, Task, TimedOut, which};
@@ -113,11 +113,32 @@ pub fn tidy(paths: &Paths) {
     tidy_at(paths, receipts::now());
 }
 
+fn staged_at(name: &str) -> Option<u64> {
+    fn suffix(name: &str) -> Option<(&str, u64)> {
+        let (prefix, digits) = name.rsplit_once('-')?;
+        if digits != "0" && digits.starts_with(['0', '+']) {
+            return None;
+        }
+        Some((prefix, digits.parse().ok()?))
+    }
+
+    let (prefix, time) = suffix(name)?;
+    let (owner, number) = suffix(prefix)?;
+    if time < 1_000_000_000 || number > u64::from(u32::MAX) {
+        return None;
+    }
+    if number > 0 && is_valid_id(owner) {
+        return Some(time);
+    }
+    let (id, pid) = suffix(owner)?;
+    (is_valid_id(id) && (1..=u64::from(u32::MAX)).contains(&pid)).then_some(time)
+}
+
 fn tidy_at(paths: &Paths, now: u64) {
     let old = |time: u64, max: u64| now.saturating_sub(time) > max;
     for e in fs::read_dir(&paths.staging).into_iter().flatten().flatten() {
-        let started = e.file_name().to_str().and_then(|n| n.rsplit('-').next()?.parse().ok());
-        if started.is_some_and(|t| old(t, STAGE_MAX_AGE)) {
+        let started = e.file_name().to_str().and_then(staged_at);
+        if started.is_some_and(|t| old(t, STAGE_MAX_AGE)) && e.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = remove_path(&e.path());
         }
     }

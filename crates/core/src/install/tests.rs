@@ -945,22 +945,53 @@ fn an_install_stopped_before_its_receipt_is_finished_next_time() {
 fn tidies_what_interrupted_installs_left() {
     let dir = crate::archive::tests::temp_dir("tidy");
     let paths = Paths::under(dir.clone());
-    let now = receipts::now();
+    let now = 1_700_000_000;
     let stage = |name: String| {
         let d = paths.staging.join(name);
         fs::create_dir_all(d.join("dl")).unwrap();
         fs::write(d.join("dl").join("a.zip"), "x").unwrap();
         d
     };
-    let killed = stage(format!("tool-12-{}", now - 2 * 24 * 60 * 60));
-    let running = stage(format!("tool-13-{}", now - 60));
-    let other = stage("notes".into());
+    let old = now - 2 * 24 * 60 * 60;
+    let gone = [
+        stage(format!("tool-12-{old}")),
+        stage(format!("rustyard-12-{old}")),
+        stage(format!("my-tool-12-0-{old}")),
+        stage(format!("my-tool-12-2-{old}")),
+        stage(format!("{}-12-1-{old}", "a".repeat(64))),
+    ];
+    let keep = [
+        stage(format!("rustyard-13-{}", now - 60)),
+        stage(format!("my-tool-13-0-{}", now - 60)),
+        stage("notes".into()),
+        stage("notes-2026".into()),
+        stage("notes-2026-01".into()),
+        stage("backup-2026-04-01".into()),
+        stage("backup-1-20260401".into()),
+        stage("release-1-2".into()),
+        stage(format!("tool-0-{old}")),
+        stage(format!("tool-01-{old}")),
+        stage(format!("tool-0-0-{old}")),
+        stage(format!("tool-01-0-{old}")),
+        stage(format!("tool-12-00-{old}")),
+        stage(format!("tool-12-01-{old}")),
+        stage(format!("tool-4294967296-{old}")),
+        stage(format!("tool-4294967296-0-{old}")),
+        stage(format!("tool-12-4294967296-{old}")),
+        stage(format!("tool-12-0{old}")),
+        stage(format!("my-tool-copy-{old}")),
+        stage(format!("café-12-{old}")),
+        stage(format!("tool-+12-{old}")),
+        stage(format!("tool-12-+{old}")),
+    ];
+    let file = paths.staging.join(format!("tool-12-1-{old}"));
+    fs::write(&file, "keep").unwrap();
     let installer = |id: &str, age: u64| {
         let d = paths.downloads.join(id);
         fs::create_dir_all(&d).unwrap();
         let f = d.join("setup.msi");
         fs::write(&f, "x").unwrap();
-        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - age);
         fs::File::options()
             .write(true)
             .open(&f)
@@ -972,8 +1003,13 @@ fn tidies_what_interrupted_installs_left() {
     let expired = installer("old", 8 * 24 * 60 * 60);
     let recent = installer("new", 24 * 60 * 60);
     tidy_at(&paths, now);
-    assert!(!killed.exists() && !expired.exists());
-    assert!(running.exists() && other.exists() && recent.exists());
+    assert!(!expired.exists() && recent.exists() && file.is_file());
+    for dir in gone {
+        assert!(!dir.exists(), "kept {}", dir.display());
+    }
+    for dir in keep {
+        assert!(dir.is_dir(), "removed {}", dir.display());
+    }
     fs::remove_dir_all(dir).ok();
 }
 
