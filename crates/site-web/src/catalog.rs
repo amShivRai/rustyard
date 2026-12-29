@@ -322,6 +322,16 @@ fn finds(words: &[String], typed: &str) -> bool {
     typed.is_empty() || words.iter().any(|w| w.contains(typed))
 }
 
+fn input_method_key(composing: bool, code: u32) -> bool {
+    const PROCESS_KEY: u32 = 229;
+    composing || code == PROCESS_KEY
+}
+
+fn shortcut(e: &Event) -> Option<&KeyboardEvent> {
+    e.dyn_ref::<KeyboardEvent>()
+        .filter(|k| !input_method_key(k.is_composing(), k.key_code()))
+}
+
 fn goes_to_search(key: &str, command: bool) -> bool {
     key == "/" && !command
 }
@@ -936,7 +946,7 @@ impl Catalog {
             let Some(f) = &c.features else {
                 return;
             };
-            if f.panel.hidden() || e.dyn_ref::<KeyboardEvent>().is_none_or(|k| k.key() != "Escape") {
+            if f.panel.hidden() || shortcut(&e).is_none_or(|k| k.key() != "Escape") {
                 return;
             }
             e.prevent_default();
@@ -1028,7 +1038,7 @@ impl Catalog {
         if let Some(input) = &self.input {
             let field = input.clone();
             on(&self.document, "keydown", move |e| {
-                let Some(k) = e.dyn_ref::<KeyboardEvent>() else {
+                let Some(k) = shortcut(&e) else {
                     return;
                 };
                 let command = k.ctrl_key() || k.meta_key() || k.alt_key();
@@ -1049,7 +1059,7 @@ impl Catalog {
                 if c.suggest.as_ref().is_none_or(|s| s.hidden()) {
                     return;
                 }
-                let Some(key) = e.dyn_ref::<KeyboardEvent>().map(|k| k.key()) else {
+                let Some(key) = shortcut(&e).map(|k| k.key()) else {
                     return;
                 };
                 match key.as_str() {
@@ -1167,6 +1177,15 @@ mod tests {
             ],
             "features no app here is known to have follow, without a count"
         );
+    }
+
+    #[test]
+    fn catalog_shortcuts_leave_composition_to_the_input_method() {
+        for code in [13, 27, 38, 40, 191] {
+            assert!(input_method_key(true, code));
+            assert!(!input_method_key(false, code));
+        }
+        assert!(input_method_key(false, 229));
     }
 
     #[test]
