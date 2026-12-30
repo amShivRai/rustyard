@@ -894,8 +894,7 @@ fn sync_profile(
     if bytes.len() as u64 > LIMIT {
         bail!("expected a profile file of at most 1 MiB");
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| rustyard_core::Error::new("expected a UTF-8 profile"))?;
-    let profile = profile::Profile::parse(text)?;
+    let profile = profile::Profile::read(&bytes)?;
     if !dry_run {
         if !yes && !std::io::stdin().is_terminal() {
             bail!("Refusing to apply a profile without confirmation; pass --yes.");

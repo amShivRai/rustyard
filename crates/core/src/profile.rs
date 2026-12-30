@@ -71,8 +71,29 @@ pub fn export(index: &Index, installed: &[Receipt]) -> Result<(String, usize, us
     Ok((toml::to_string_pretty(&profile)?, skipped, stale))
 }
 
+// EXTERNAL: `>` in Windows PowerShell 5.1 writes UTF-16 with a byte order mark.
+fn decode(bytes: &[u8]) -> Option<String> {
+    let unit: fn([u8; 2]) -> u16 = match bytes {
+        [0xFF, 0xFE, ..] => u16::from_le_bytes,
+        [0xFE, 0xFF, ..] => u16::from_be_bytes,
+        _ => {
+            let text = std::str::from_utf8(bytes).ok()?;
+            return Some(text.strip_prefix('\u{FEFF}').unwrap_or(text).to_owned());
+        }
+    };
+    let (units, []) = bytes[2..].as_chunks::<2>() else {
+        return None;
+    };
+    String::from_utf16(&units.iter().copied().map(unit).collect::<Vec<_>>()).ok()
+}
+
 impl Profile {
-    pub fn parse(text: &str) -> Result<Self> {
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        let text = decode(bytes).ok_or_else(|| Error::new("expected a UTF-8 or UTF-16 profile"))?;
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Result<Self> {
         let profile: Self = toml::from_str(text)
             .map_err(|_| Error::new("invalid Rustyard profile. Check the TOML fields and types"))?;
         profile.check()?;
@@ -146,7 +167,10 @@ pub fn changes(index: &Index, installed: &[Receipt], profile: Profile) -> Result
     };
     for entry in profile.apps {
         let Some(app) = index.app(&entry.id) else {
-            bail!("unknown app in the profile. Check the id or refresh the registry with rustyard sync");
+            bail!(
+                "unknown app in the profile: {}. Remove it from the profile, or refresh the registry with rustyard sync",
+                entry.id
+            );
         };
         if entry
             .replace
@@ -269,6 +293,21 @@ fn download(id: &str, format: Format) -> Plan {
         verification: crate::receipts::Verification::GithubDigest,
         notes: Vec::new(),
         elevated: false,
+    }
+}
+
+#[test]
+fn a_profile_is_read_in_every_encoding_a_shell_writes() {
+    let text = "version = 1\r\n[[apps]]\r\nid = 'eza'\r\n";
+    let marked = || std::iter::once(0xFEFF).chain(text.encode_utf16());
+    let little: Vec<u8> = marked().flat_map(u16::to_le_bytes).collect();
+    let big: Vec<u8> = marked().flat_map(u16::to_be_bytes).collect();
+    for bytes in [text.into(), format!("\u{FEFF}{text}").into_bytes(), little.clone(), big] {
+        assert_eq!(Profile::read(&bytes).unwrap().apps[0].id, "eza", "{bytes:?}");
+    }
+    for bytes in [&little[..little.len() - 1], b"\xFF\xFE\x00\xD8", b"\xC3"] {
+        let err = Profile::read(bytes).err().unwrap();
+        assert!(err.to_string().contains("UTF-16"), "{err}");
     }
 }
 

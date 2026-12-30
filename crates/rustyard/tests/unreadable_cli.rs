@@ -636,6 +636,11 @@ fn a_profile_refreshes_before_looking_up_apps_even_when_the_local_copy_looks_cur
     home.write(file, "version = 1\n[[apps]]\nid = 'absent-from-the-cached-registry'\n");
     let out = run("--dry-run");
     assert!(!out.status.success() && !stderr(&out).contains("using the cached registry"));
+    assert!(
+        stderr(&out).contains("absent-from-the-cached-registry"),
+        "{}",
+        said(&out)
+    );
     let out = run("--yes");
     assert!(
         !out.status.success() && stderr(&out).contains("using the cached registry"),
@@ -994,6 +999,37 @@ fn a_profile_round_trip_uses_the_local_install_and_keeps_private_data_out() {
         assert_eq!(target.read("receipts/bat.toml"), untouched);
         assert!(target.calls().is_empty());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_profile_saved_by_windows_powershell_is_read() {
+    let home = Home::new("profile-powershell", "cargo");
+    home.write("receipts/eza.toml", &receipt("eza", "cargo"));
+    let saved = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "& $env:RUSTYARD_TEST_EXE export > work.toml; exit $LASTEXITCODE",
+        ])
+        .env("RUSTYARD_TEST_EXE", env!("CARGO_BIN_EXE_rustyard"))
+        .env("RUSTYARD_HOME", &home.0)
+        .current_dir(&home.0)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(saved.status.success(), "{}", said(&saved));
+    assert!(
+        std::fs::read(home.0.join("work.toml"))
+            .unwrap()
+            .starts_with(&[0xFF, 0xFE])
+    );
+    let out = home.run(&["sync", "--from", "work.toml", "--dry-run"]);
+    assert!(
+        out.status.success() && stdout(&out).contains("already recorded"),
+        "{}",
+        said(&out)
+    );
 }
 
 #[test]
