@@ -969,6 +969,9 @@ fn a_profile_round_trip_uses_the_local_install_and_keeps_private_data_out() {
     assert!(source.calls().is_empty());
 
     let target = Home::new("profile-target", "cargo");
+    target.write("config.toml", &format!("{OFFLINE}install_with = \"cargo\"\n"));
+    std::fs::create_dir_all(target.0.join("cache")).unwrap();
+    target.write("cache/index.json", &registry_with_a_cargo_package());
     target.add_stub("ls");
     target.write("work.toml", &text);
     let preview = target.run(&["sync", "--from", "work.toml", "--dry-run"]);
