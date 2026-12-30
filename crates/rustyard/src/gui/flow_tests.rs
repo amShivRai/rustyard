@@ -1065,10 +1065,21 @@ fn managing_a_copy_stops_when_its_manager_gives_no_answer() {
         package: id.clone(),
     };
 
-    let stopped = Rustyard::manage_or_stop(&entry, &here, Err(rustyard_core::pkgmgr::TimedOut), &[]);
+    let stopped = Rustyard::manage_or_stop(&entry, &here, Err(rustyard_core::pkgmgr::TimedOut.into()), &[]);
     let e = stopped.expect("it stops").unwrap_err();
     assert!(e.contains("Cargo gave no answer"), "{e}");
     assert!(!e.contains("no longer installed"), "{e}");
+    for manager in [Manager::Cargo, Manager::CargoBinstall] {
+        let mut stale = here.clone();
+        stale.manager = manager;
+        use rustyard_core::pkgmgr::CopyError;
+        assert!(Rustyard::manage_or_stop(&entry, &stale, Err(CopyError::OtherSource), &[]).is_none());
+        for why in [CopyError::NoCargo, CopyError::Unavailable] {
+            let stopped = Rustyard::manage_or_stop(&entry, &stale, Err(why), &[]);
+            let e = stopped.expect("keep the known copy").unwrap_err();
+            assert!(e.contains("could not list"), "{e}");
+        }
+    }
     assert!(Rustyard::manage_or_stop(&entry, &here, Ok(false), &[]).is_none());
     assert!(
         Rustyard::manage_or_stop(&entry, &here, Ok(true), &[])

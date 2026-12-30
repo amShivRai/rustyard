@@ -383,7 +383,7 @@ impl Rustyard {
             let receipt = installed.iter().find(|r| r.id == app.id());
             if let Some(here) = Self::copy_to_manage(&config, receipt, &present, app)
                 && let Some(managed) =
-                    Self::manage_or_stop_in(locale, app, here, here.manager.has_installed(&here.package), &pulled)
+                    Self::manage_or_stop_in(locale, app, here, here.manager.matching_copy(&here.package), &pulled)
             {
                 return managed;
             }
@@ -396,7 +396,7 @@ impl Rustyard {
     pub(super) fn manage_or_stop(
         app: &App,
         here: &oxidize::Present,
-        has: Result<bool, rustyard_core::pkgmgr::TimedOut>,
+        has: Result<bool, rustyard_core::pkgmgr::CopyError>,
         pulled: &[rustyard_core::policy::Block],
     ) -> Option<Result<Plan, String>> {
         Self::manage_or_stop_in(Locale::En, app, here, has, pulled)
@@ -406,13 +406,14 @@ impl Rustyard {
         locale: Locale,
         app: &App,
         here: &oxidize::Present,
-        has: Result<bool, rustyard_core::pkgmgr::TimedOut>,
+        has: Result<bool, rustyard_core::pkgmgr::CopyError>,
         pulled: &[rustyard_core::policy::Block],
     ) -> Option<Result<Plan, String>> {
+        use rustyard_core::pkgmgr::CopyError;
         match has {
             Ok(true) => Some(install::adopt(app, here, pulled).map_err(|e| dates::in_text_in(locale, &e.to_string()))),
-            Ok(false) => None,
-            Err(rustyard_core::pkgmgr::TimedOut) => Some(Err(install::no_answer(here.manager, &app.manifest.name))),
+            Ok(false) | Err(CopyError::OtherSource) => None,
+            Err(e) => Some(Err(install::copy_error(here.manager, &app.manifest.name, e))),
         }
     }
 

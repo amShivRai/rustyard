@@ -159,11 +159,14 @@ When the old program is on your computer, you choose how the Rust app arrives:
 - **Install copy** installs it next to the old program and changes nothing else.
 
 ```
+rustyard replace eza --dry-run  # preview the command changes without installing or editing files
 rustyard replace eza            # `ls` opens eza
 rustyard replace eza --retire   # `ls` stops working and points to eza
 rustyard restore eza            # undo; eza stays installed
 rustyard install eza            # just a copy
 ```
+
+A preview uses the local registry. It shows which app would lose a command, proposed profile lines and any scripts Rustyard would regenerate. If the app is missing, the exact commands depend on what gets installed. PowerShell execution policy may prevent the profile or script from running. Check aliases and scripts that call the old command, especially before using `--retire`.
 
 The old program is never removed, and programs that use it keep getting it. Uninstalling the new app also gives the name back. "Replace all" skips partial alternatives and those with a caveat.
 

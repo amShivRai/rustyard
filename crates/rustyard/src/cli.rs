@@ -135,6 +135,11 @@ pub enum Command {
         /// Make the old name stop working instead of opening the new app.
         #[arg(long)]
         retire: bool,
+        #[arg(
+            long,
+            help = "Preview command and profile changes without installing or writing files."
+        )]
+        dry_run: bool,
         /// Do not ask for confirmation.
         #[arg(short, long)]
         yes: bool,
@@ -357,8 +362,13 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
-    fn new() -> Result<Ctx> {
-        Ctx::with_paths(Paths::detect()?)
+    fn new(dry_run: bool) -> Result<Ctx> {
+        let paths = Paths::detect()?;
+        if !dry_run {
+            return Self::with_paths(paths);
+        }
+        let config = Config::read_only(&paths)?;
+        Self::configured(paths, config, None)
     }
 
     pub(crate) fn with_paths(paths: Paths) -> Result<Ctx> {
@@ -680,9 +690,9 @@ fn plan_install(ctx: &Ctx, app: &registry::App, installed: Option<receipts::Rece
             m.label(),
             app.manifest.name
         );
-        m.has_installed(pkg)
+        m.matching_copy(pkg)
     };
-    let mut plan = install::plan_for_asking(
+    let mut plan = install::plan_for_checking(
         app,
         &ctx.host,
         &ctx.config,
@@ -991,11 +1001,12 @@ pub fn run(cmd: Command) -> Result<()> {
         Command::Path { conflicts: true, .. } => return report_path_conflicts(),
         cmd => cmd,
     };
-    let mut ctx = Ctx::new()?;
+    let dry_run = matches!(cmd, Command::Replace { dry_run: true, .. });
+    let mut ctx = Ctx::new(dry_run)?;
     if let Some(notice) = ctx.notice.as_ref().filter(|_| !matches!(cmd, Command::Mcp)) {
         warn!("warning: {notice}");
     }
-    if replace::behind(&ctx.paths) {
+    if !dry_run && replace::behind(&ctx.paths) {
         let _ = replace::sync(&ctx.paths);
     }
     match cmd {
@@ -1242,8 +1253,10 @@ pub fn run(cmd: Command) -> Result<()> {
             }
             install_one(&ctx, &id, yes, adopt, "Install", "")?;
         }
-        Command::Replace { app, retire, yes } => {
-            ctx.sync();
+        Command::Replace { app, retire, yes, .. } => {
+            if !dry_run {
+                ctx.sync();
+            }
             let app = ctx.app(&app)?;
             let found = oxidize::scan(&ctx.index);
             let matches: Vec<_> = found
@@ -1253,7 +1266,10 @@ pub fn run(cmd: Command) -> Result<()> {
                     Some((f, *rel, *note))
                 })
                 .collect();
-            let names = replace::names(matches.iter().map(|(f, rel, _)| (*rel, f.commands.as_slice())));
+            let mut names = replace::names(matches.iter().map(|(f, rel, _)| (*rel, f.commands.as_slice())));
+            if dry_run {
+                names.retain(|c| rustyard_core::manifest::is_valid_binary(c));
+            }
             if names.is_empty() {
                 bail!(
                     "nothing {} replaces was found on this computer. Use `rustyard install {}`.",
@@ -1262,7 +1278,7 @@ pub fn run(cmd: Command) -> Result<()> {
                 );
             }
             let old = names.join(", ");
-            if receipts::load(&ctx.paths, app.id()).is_none() {
+            if !dry_run && receipts::load(&ctx.paths, app.id()).is_none() {
                 let own = ctx.paths.receipts.join(format!("{}.toml", app.id()));
                 if receipts::unreadable(&ctx.paths).iter().any(|f| *f != own) {
                     replace::refuse_while_unreadable(&ctx.paths)?;
@@ -1298,6 +1314,21 @@ pub fn run(cmd: Command) -> Result<()> {
                     format!("Make {old} open {} in your terminals?", app.manifest.name),
                 )
             };
+            if dry_run {
+                let lines = replace::preview(&ctx.paths, app, &names, mode)?;
+                say!("Preview from the local registry. No files will be changed.");
+                if retire {
+                    say!("  {old} would stop working in new terminals.");
+                    say!("  Check your aliases and scripts that use the old command.");
+                } else {
+                    say!("  {old} would open {} in new terminals.", app.manifest.name);
+                    say!("  Check your aliases and scripts. The new program may take different options.");
+                }
+                for line in lines {
+                    say!("{line}");
+                }
+                return Ok(());
+            }
             say!(
                 "  The old program stays installed. Undo with `rustyard restore {}`.",
                 app.id()
